@@ -1,0 +1,54 @@
+# Windows builds of open-source programs with the Vulkan backend, from unmodified upstream release tags.
+# Each build is published as a release here with a receipt: upstream tag, commit, and the sha256 of every file.
+name: build
+on:
+  workflow_dispatch: {}
+  schedule:
+    - cron: '17 9 * * 1'
+permissions: { contents: write }
+jobs:
+  build:
+    runs-on: windows-2022
+    defaults: { run: { shell: bash } }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: llama-vulkan-win64, upstream: ggml-org/llama.cpp, flags: "-DGGML_VULKAN=ON -DLLAMA_CURL=OFF", probe: "llama-cli.exe --version" }
+          - { name: whisper-vulkan-win64, upstream: ggerganov/whisper.cpp, flags: "-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF", probe: "whisper-cli.exe --help" }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: newest upstream tag (skip when this tag is already released here)
+        id: tag
+        run: |
+          TAG=$(curl -s "https://api.github.com/repos/${{ matrix.upstream }}/releases/latest" | python -c "import sys,json;print(json.load(sys.stdin)['tag_name'])")
+          REL="${{ matrix.name }}-$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"; echo "rel=$REL" >> "$GITHUB_OUTPUT"
+          if gh release view "$REL" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "have=yes" >> "$GITHUB_OUTPUT"; else echo "have=no" >> "$GITHUB_OUTPUT"; fi
+      - name: fetch
+        if: steps.tag.outputs.have == 'no'
+        run: |
+          git clone --depth 1 --branch "${{ steps.tag.outputs.tag }}" "https://github.com/${{ matrix.upstream }}" src
+          echo "${{ matrix.upstream }} tag ${{ steps.tag.outputs.tag }} commit $(git -C src rev-parse HEAD) backend Vulkan" | tee receipt.txt
+      - name: vulkan sdk
+        if: steps.tag.outputs.have == 'no'
+        run: |
+          curl -fL -o vulkan.exe https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe
+          ./vulkan.exe --accept-licenses --default-answer --confirm-command install
+          echo "VULKAN_SDK=C:\\VulkanSDK\\$(ls /c/VulkanSDK | tail -1)" >> "$GITHUB_ENV"
+      - name: build
+        if: steps.tag.outputs.have == 'no'
+        run: |
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.flags }}
+          cmake --build build --config Release -j
+      - name: selftest, package, release
+        if: steps.tag.outputs.have == 'no'
+        run: |
+          ./build/bin/Release/${{ matrix.probe }} > probe.txt 2>&1 && echo "selftest: ${{ matrix.probe }} PASS" | tee -a receipt.txt
+          mkdir out && cp build/bin/Release/*.exe out/ && (cp build/bin/Release/*.dll out/ 2>/dev/null || true)
+          cp src/LICENSE out/LICENSE-upstream.txt
+          (cd out && sha256sum * | tee -a ../receipt.txt) && cp receipt.txt out/
+          7z a -tzip "${{ matrix.name }}.zip" ./out/* > /dev/null
+          sha256sum "${{ matrix.name }}.zip" | tee -a receipt.txt
+          gh release create "${{ steps.tag.outputs.rel }}" "${{ matrix.name }}.zip" receipt.txt -R "$GITHUB_REPOSITORY" --title "${{ steps.tag.outputs.rel }}" --notes "Unmodified upstream source, built on a hosted Windows runner. See receipt.txt."
