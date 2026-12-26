@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: llama-vulkan-win64, upstream: ggml-org/llama.cpp, flags: "-DGGML_VULKAN=ON -DLLAMA_CURL=OFF", probe: "llama-cli.exe --version" }
+          - { name: llama-vulkan-win64, upstream: ggml-org/llama.cpp, flags: "-DGGML_VULKAN=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF", probe: "llama-cli.exe --version" }
           - { name: whisper-vulkan-win64, upstream: ggml-org/whisper.cpp, flags: "-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF", probe: "whisper-cli.exe --help" }
     env:
       GH_TOKEN: ${{ github.token }}
@@ -24,7 +24,7 @@ jobs:
         run: |
           TAG=$(gh api "repos/${{ matrix.upstream }}/releases/latest" --jq .tag_name)
           test -n "$TAG" || { echo "no upstream tag found"; exit 1; }
-          REL="${{ matrix.name }}-$TAG"
+          REL="${{ matrix.name }}-$TAG-r2"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"; echo "rel=$REL" >> "$GITHUB_OUTPUT"
           if gh release view "$REL" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "have=yes" >> "$GITHUB_OUTPUT"; else echo "have=no" >> "$GITHUB_OUTPUT"; fi
       - name: fetch
@@ -46,8 +46,10 @@ jobs:
       - name: selftest, package, release
         if: steps.tag.outputs.have == 'no'
         run: |
-          ./build/bin/Release/${{ matrix.probe }} > probe.txt 2>&1 && echo "selftest: ${{ matrix.probe }} PASS" | tee -a receipt.txt
           mkdir out && cp build/bin/Release/*.exe out/ && (cp build/bin/Release/*.dll out/ 2>/dev/null || true)
+          CLEAN="/c/Windows/System32:/c/Windows:$(cygpath -u "$VULKAN_SDK")/Bin"
+          (cd out && env PATH="$CLEAN" ./${{ matrix.probe }} > ../probe.txt 2>&1) || { echo "selftest FAILED on a clean path: the package needs a library it does not carry"; tail -n 5 probe.txt; exit 1; }
+          echo "selftest on a clean path (only Windows and the Vulkan loader): ${{ matrix.probe }} PASS" | tee -a receipt.txt
           cp src/LICENSE out/LICENSE-upstream.txt
           (cd out && sha256sum * | tee -a ../receipt.txt) && cp receipt.txt out/
           7z a -tzip "${{ matrix.name }}.zip" ./out/* > /dev/null
