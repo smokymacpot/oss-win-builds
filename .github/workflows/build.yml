@@ -15,14 +15,15 @@ jobs:
       matrix:
         include:
           - { name: llama-vulkan-win64, upstream: ggml-org/llama.cpp, flags: "-DGGML_VULKAN=ON -DLLAMA_CURL=OFF", probe: "llama-cli.exe --version" }
-          - { name: whisper-vulkan-win64, upstream: ggerganov/whisper.cpp, flags: "-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF", probe: "whisper-cli.exe --help" }
+          - { name: whisper-vulkan-win64, upstream: ggml-org/whisper.cpp, flags: "-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF", probe: "whisper-cli.exe --help" }
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: newest upstream tag (skip when this tag is already released here)
         id: tag
         run: |
-          TAG=$(curl -s "https://api.github.com/repos/${{ matrix.upstream }}/releases/latest" | python -c "import sys,json;print(json.load(sys.stdin)['tag_name'])")
+          TAG=$(gh api "repos/${{ matrix.upstream }}/releases/latest" --jq .tag_name)
+          test -n "$TAG" || { echo "no upstream tag found"; exit 1; }
           REL="${{ matrix.name }}-$TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"; echo "rel=$REL" >> "$GITHUB_OUTPUT"
           if gh release view "$REL" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "have=yes" >> "$GITHUB_OUTPUT"; else echo "have=no" >> "$GITHUB_OUTPUT"; fi
